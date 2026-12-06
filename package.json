@@ -1,13 +1,46 @@
 {
   "name": "simpilot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shared iOS Simulator pool for AI coding agents: leases, FIFO queue, resource protection, and per-project/per-task SimSlim profiles",
-  "bin": { "simpilot": "bin/simpilot.js" },
-  "files": ["bin/", "lib/", "share/", "README.md", "LICENSE"],
-  "engines": { "node": ">=22.5" },
-  "os": ["darwin"],
-  "scripts": { "test": "node --test test/*.test.js" },
-  "keywords": ["ios", "simulator", "xcode", "simctl", "ai-agents", "claude-code", "codex", "simslim", "testing"],
-  "repository": { "type": "git", "url": "https://github.com/haithamassoli44/SimPilot.git" },
-  "license": "MIT"
+  "bin": {
+    "simpilot": "bin/simpilot.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "share/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "os": [
+    "darwin"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "ios",
+    "simulator",
+    "xcode",
+    "simctl",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "simslim",
+    "testing"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haithamassoli44/SimPilot.git"
+  },
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/haithamassoli44/SimPilot/issues"
+  },
+  "homepage": "https://github.com/haithamassoli44/SimPilot#readme"
 }

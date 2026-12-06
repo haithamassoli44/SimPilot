@@ -67,7 +67,7 @@ function parse(argv) {
 }
 const list = v => (v === undefined || v === true || v === false ? [] : [].concat(v).flatMap(s => String(s).split(',')).map(s => s.trim()).filter(Boolean));
 const out = (a, obj, human) => { if (a.json || !human) console.log(JSON.stringify(obj, null, 2)); else human(obj); };
-const gb = b => (b / 1024 ** 3).toFixed(2) + ' GB';
+const gb = b => (b / 1024 ** 3).toFixed(2) + ' GiB';
 const log = m => process.stderr.write(`[simpilot] ${m}\n`);
 const usage = m => Object.assign(new Error(m), { exit: 2 });
 

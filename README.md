@@ -4,7 +4,7 @@
 [SimSlim](https://github.com/mobai-app/simslim) profiles that switch off the iOS services an app doesn't need.**
 
 Several agents testing iOS apps on the same Mac tend to boot one simulator each, create new ones per task, and leave
-them running. Each stock iOS simulator costs ~2 GB of RAM plus a burst of several CPU cores while it boots and settles.
+them running. Each stock iOS simulator costs ~2 GiB of memory plus a burst of several CPU cores while it boots and settles.
 SimPilot gives every agent a verified simulator from a fixed pool instead:
 
 * **Fixed pool, no sprawl** — e.g. 3 simulators, reused across projects and tasks. Nothing is created or erased per task.
@@ -12,37 +12,56 @@ SimPilot gives every agent a verified simulator from a fixed pool instead:
 * **Resource protection** — capacity cap, memory-pressure gate with hysteresis, one boot at a time (held until the
   simulator *settles*), a post-boot check, reboot cooldown, pressure-relief shutdown of idle simulators.
 * **Lean profiles** — SimPilot analyzes each project (dependencies, Expo config, `Info.plist`, entitlements, native
-  modules, sources, tests) and generates a SimSlim profile per task. A minimal UI-test simulator idles at ~0.56 GB
-  instead of ~2.1 GB.
+  modules, sources, tests) and generates a SimSlim profile per task. A minimal UI-test simulator idles at ~0.56 GiB
+  instead of ~2.1 GiB.
 * **Runtime validation** — scans the simulator log for the app calling a service the profile disabled, records it,
   learns the missing feature for the next lease, and offers a bounded, safe fallback to a wider profile.
 * **Never interrupts work** — simulators referenced by any host process (xcodebuild, Maestro, agent-device runners,
   `simctl spawn` …) are never switched, shut down or re-leased, and processes are never killed.
-* **Zero dependencies** — Node ≥ 22.5 (built-in `node:sqlite`), `xcrun simctl`, SimSlim. One SQLite file for state,
+* **Zero dependencies** — Node ≥ 22.13 (built-in `node:sqlite`), `xcrun simctl`, SimSlim. One SQLite file for state,
   one launchd agent for reconciliation.
 
-> Status: 0.2 — used daily on one machine (macOS 27, Xcode 27.2, iOS 27.2 runtime, SimSlim 0.15). Expect rough edges
-> on other setups; `simpilot doctor` and `simpilot compat` tell you what's wrong.
+> Status: 0.2.1 — used daily on one machine. Only the setup listed under [Compatibility](#compatibility) has been
+> tested end to end; `simpilot doctor` and `simpilot compat` tell you what's wrong elsewhere.
+
+## Compatibility
+
+| Component | Tested end to end (live pool) | Unit tests only | Not tested |
+|---|---|---|---|
+| macOS | 27.3 on Apple silicon (M3) | — | Intel Macs, other macOS versions |
+| Xcode / runtime | Xcode 27.2, iOS 27.2 simulator runtime | — | other Xcode versions, other runtimes (tvOS, watchOS, visionOS) |
+| SimSlim | 0.15.0 | (faked) | other versions: run `simpilot compat` |
+| Node.js | 26.12 | 22.13.0, 22.23.5, 24.23.0, 26.14.0 (same Mac) | < 22.13 (no `node:sqlite` without a flag) |
+
+Unit tests are hermetic: they never boot a simulator and fake SimSlim, so passing them on a platform says nothing
+about simulator behavior there. CI runs them on GitHub's `macos-latest` runner with Node 22.13.0, 22, 24 and 26; see
+the Actions tab for current results.
 
 ## Install
 
+Requirements: macOS with Xcode (`xcrun simctl`), Node.js ≥ 22.13, SimSlim.
+
 ```sh
 brew install mobai-app/tap/simslim          # SimSlim (tested with 0.15.x)
-git clone https://github.com/haithamassoli44/SimPilot ~/tools/simpilot
-ln -s ~/tools/simpilot/bin/simpilot.js ~/.local/bin/simpilot   # or anywhere on your PATH
+git clone --branch v0.2.1 https://github.com/haithamassoli44/SimPilot ~/tools/simpilot
+mkdir -p ~/.local/bin && ln -s ~/tools/simpilot/bin/simpilot.js ~/.local/bin/simpilot   # any directory on your PATH
+simpilot --help
 ```
 
-Create the pool once — pick a device type and runtime you already have; SimPilot never creates simulators itself:
+There is no npm or Homebrew package yet; updating is `git -C ~/tools/simpilot pull` (or check out a newer tag).
+
+Create the pool once with a device type and runtime you already have (`xcrun simctl list devicetypes`,
+`xcrun simctl list runtimes`). SimPilot never creates simulators itself, and never touches any other simulator:
 
 ```sh
-for i in 1 2 3; do xcrun simctl create simpool-$i "iPhone 17 Pro" com.apple.CoreSimulator.SimRuntime.iOS-26-0; done
+for i in 1 2 3; do xcrun simctl create simpool-$i "iPhone 18 Pro" com.apple.CoreSimulator.SimRuntime.iOS-27-2; done
 ```
 
 Then list them in `~/.config/simpilot/config.json` (only these UDIDs are ever touched):
 
 ```json
 {
-  "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-26-0",
+  "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2",
   "pool": [
     { "name": "simpool-1", "udid": "…" },
     { "name": "simpool-2", "udid": "…" },
@@ -126,16 +145,25 @@ untouched. Before hand-over, `simslim verify` must match exactly (one automatic 
 `simslim doctor` must pass for every service the profile keeps.
 
 **Leases.** A lease ends when released, when its TTL passes without a heartbeat (default 15 min), or — for `run` and
-`--owner-pid` — when the owner process dies. Expired leases whose simulator is still used by a host process are extended,
-never recovered. While a slot is being prepared, the lease is tied to the acquiring process: if it crashes mid-switch,
-the slot is freed and its profile marked unknown, so the next lease re-applies and re-verifies it.
+`--owner-pid` — when the owner process dies. Processes are identified by pid *and* start time, so a reused pid never
+keeps a dead owner's lease alive. Expired leases whose simulator is still used by a host process are extended, never
+recovered. While a slot is being prepared, the lease is tied to the acquiring process: if it crashes mid-switch, the
+slot is freed and its profile marked unknown, so the next lease re-applies and re-verifies it. The reconciler plans
+from a snapshot and applies every action as a compare-and-set: a heartbeat that arrives in between wins.
 
 **Resources.** A new boot needs: booted simulators (pool + external + Xcode clones) below `maxConcurrentSimulators`;
 memory pressure ≤ `normal.maxPressureLevel` and available ≥ `normal.minAvailPct` (a relaxed, configurable rule applies to
 the first simulator so work can always progress); no other boot in flight; the slot's reboot cooldown over. Once closed,
 the gate reopens only after resources stayed OK for `reopenAfterSec` (hysteresis). After boot + settle, resources are
 checked again: failing shuts the new simulator down, holds new boots for `holdAfterFailSec` and re-queues the request
-at its original position. Idle simulators are shut down early when the host is under real pressure.
+at its original position. Idle simulators are shut down early when the host is under real pressure. Beyond the
+post-boot thresholds nothing is handed out at all, not even a warm simulator. When simulators started outside
+SimPilot push the machine over capacity, idle pool simulators are shut down (least recently used first); leased, busy
+and non-pool simulators are never touched.
+
+**Failing safe.** If `simctl` or `ps` cannot be read, SimPilot grants nothing and the reconciler changes nothing: an
+empty answer is never taken to mean "no devices" or "no processes". Unreadable memory pressure keeps new boots paused
+and never triggers a shutdown.
 
 **Validation.** `simpilot validate` (or `run --validate`) reads the simulator's unified log since the lease started.
 The precise signal is `launchd_sim`'s `failed lookup: name = <mach service>, requestor = <process>`; Mach service names
@@ -188,7 +216,8 @@ Exit codes: `0` ok · `2` usage · `3` not the lease owner / lease lost · `4` c
 | `validation.maxProfileRetries` | 1 | bound for `run --retry-on-profile-failure` |
 
 Environment: `SIMPILOT_CONFIG_DIR`, `SIMPILOT_STATE_DIR`, `SIMPILOT_CONFIG`, `SIMPILOT_DB`, `SIMPILOT_SIMSLIM`,
-`SIMPILOT_OWNER`; `SIMPILOT_FAKE_PRESSURE='{"level":4,"availPct":10}'` is a test hook.
+`SIMPILOT_OWNER`. Test hooks: `SIMPILOT_FAKE_PRESSURE='{"level":4,"availPct":10}'` (or `@file.json`, re-read on
+every call) and `SIMPILOT_FAIL_CMDS=ps,sysctl,xcrun` (make those commands fail).
 
 ## Agents
 
@@ -203,20 +232,22 @@ not shut down until the runner exits on its own. It is never killed.
 
 ## Measurements
 
-One machine (MacBook Air M3, 24 GB, fanless), iOS 27.2 runtime, cold boot, 60 s after settling, median of 10 s samples
-(`simpilot profile bench`):
+One machine (MacBook Air M3, 24 GB, fanless), iOS 27.2 runtime, cold boot, single run per profile, median of six
+10 s samples after settling (`simpilot profile bench`). Methodology, environment and how to reproduce the built-in rows:
+[docs/benchmarks.md](docs/benchmarks.md).
 
 | Profile | Daemons disabled | Footprint | Processes | Settle after boot |
 |---|---|---|---|---|
-| stock | 0 | 2.12 GB | 226 | 97 s |
-| conservative | 81 | 1.51 GB | 163 | 85 s |
-| a native app, full | 116 | 1.32 GB | 136 | 57 s |
-| a React Native app, full | 159 | 1.07 GB | 107 | 47 s |
-| an Expo app, full | 146 | 0.67 GB | 89 | 36 s |
-| task profiles (ai-ml, media, notifications…) | 129–171 | 0.56–0.97 GB | 75–105 | 25–48 s |
-| minimal | 173 | 0.56 GB | 74 | 26 s |
+| stock | 0 | 2.12 GiB | 226 | 97 s |
+| conservative | 81 | 1.51 GiB | 163 | 85 s |
+| a native app, full | 116 | 1.32 GiB | 136 | 57 s |
+| a React Native app, full | 159 | 1.07 GiB | 107 | 47 s |
+| an Expo app, full | 146 | 0.67 GiB | 89 | 36 s |
+| task profiles (ai-ml, media, notifications…) | 129–171 | 0.56–0.97 GiB | 75–105 | 25–48 s |
+| minimal | 173 | 0.56 GiB | 74 | 26 s |
 
-Three simulators on task profiles use ~1.7–3 GB instead of ~6.4 GB, and settle 2–4× faster (shorter device-lock hold).
+Three simulators on task profiles use ~1.7–2.9 GiB instead of ~6.4 GiB, and settle 2–4× faster (shorter device-lock
+hold). The project rows are anonymized observations from private projects and cannot be reproduced exactly.
 
 ## Files
 
@@ -230,21 +261,36 @@ Three simulators on task profiles use ~1.7–3 GB instead of ~6.4 GB, and settle
 
 `npm test` — hermetic (temp dirs, fake SimSlim, catalog fixture): profile math against real SimSlim counts, analyzer
 detection and false-positive guards, planner, gate hysteresis, cross-process reservation races and FIFO fairness,
-reconcile planning, lease tokens, learned overrides, agent-file install. `test/integration/pool-scenarios.sh` runs
-live multi-agent scenarios against a real pool.
+reconcile planning, lease tokens, learned overrides, agent-file install, and regression tests for every issue found in
+the 0.2.1 hardening review (`test/hardening.test.js`). CI runs them on GitHub's macOS runner (Node 22.13.0, 22, 24, 26).
+
+`test/integration/{pool,recovery,pressure}-scenarios.sh` run live scenarios against a real pool (multi-agent
+allocation, crash and abandonment recovery, resource protection); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Uninstall / rollback
 
+Make sure no agent holds a lease (`simpilot status`), then:
+
 ```sh
-simpilot daemon uninstall
-simpilot agents uninstall            # or restore ~/.claude/CLAUDE.md.simpilot.bak / ~/.codex/AGENTS.md.simpilot.bak
-for u in <pool udids>; do simslim off "$u"; done     # restore stock services on pool simulators (shut down first)
-rm ~/.local/bin/simpilot
-rm -rf ~/.config/simpilot ~/Library/Application\ Support/simpilot
+simpilot daemon uninstall            # removes the launchd agent and its plist
+simpilot agents uninstall            # removes the managed block from ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md
+                                     # (backups from the first install: *.simpilot.bak)
+# restore stock services on the pool simulators — only the UDIDs from your config.json, each shut down first
+for u in <pool udid 1> <pool udid 2> <pool udid 3>; do xcrun simctl shutdown "$u" 2>/dev/null; simslim off "$u"; done
+rm ~/.local/bin/simpilot             # the symlink
+rm -rf ~/.config/simpilot ~/Library/Application\ Support/simpilot   # config, learned profiles, state, logs
+rm -rf ~/tools/simpilot              # the checkout
 ```
 
-Pool simulators remain normal simulators with their apps and data; delete them with `xcrun simctl delete` if you no
-longer want them.
+Pool simulators remain normal simulators with their apps and data; delete them with `xcrun simctl delete <udid>` if
+you no longer want them. SimSlim stays installed (`brew uninstall simslim` if you no longer need it).
+
+## Acknowledgements
+
+SimPilot is built on [SimSlim](https://github.com/MobAI-App/simslim) by Interlap (MIT): every profile switch,
+verification, service check and footprint measurement is done by the `simslim` CLI, which SimPilot calls as an
+external tool. SimPilot does not include SimSlim's code; the unit tests include a SimSlim service catalog as a fixture,
+with SimSlim's license (`test/fixtures/`).
 
 ## License
 
