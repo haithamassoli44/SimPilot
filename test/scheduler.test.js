@@ -65,6 +65,11 @@ test('new boots need gate, capacity and cooldown; non-boot options are unaffecte
   const slots = [slot('A', PUSH), slot('B', MIN)];
   let p = plan([ticket(1, MIN)], slots, live, { gate: { open: false, reason: 'memory pressure level 2' } });
   assert.deepEqual(grants(p), [[1, 'A', 'shutdown-switch-boot']]);      // replace, don't add
+  // under pressure a replacement is paused too, unless it is the only simulator (first-simulator rule)
+  p = plan([ticket(1, MIN)], [slot('A', PUSH), slot('C', CONS)], { A: { state: 'Booted' }, C: { state: 'Booted' } }, { pressure: { level: 2, availPct: 40 } });
+  assert.match(p.blocked[1], /replacing a booted simulator paused: memory pressure level 2/);
+  p = plan([ticket(1, MIN)], [slot('A', PUSH)], { A: { state: 'Booted' } }, { pressure: { level: 2, availPct: 40 } });
+  assert.deepEqual(grants(p), [[1, 'A', 'shutdown-switch-boot']]);
   p = plan([ticket(1, MIN)], [slot('B', MIN)], { B: { state: 'Shutdown' } }, { gate: { open: false, reason: 'memory pressure level 2' } });
   assert.match(p.blocked[1], /pressure/);
   p = plan([ticket(1, MIN)], [slot('B', MIN)], { B: { state: 'Shutdown' } }, { bootedCount: 3 });
