@@ -166,7 +166,10 @@ function slotShutdown(db, cfg, udid) {
   const row = db.prepare('SELECT * FROM slots WHERE udid=?').get(udid);
   if (!row || !cfg.pool.some(p => p.udid === udid)) throw usage(`${udid} is not a pool slot`);
   if (row.state !== 'free') throw Object.assign(new Error(`slot is ${row.state}; only free slots can be shut down`), { code: 'busy' });
-  return reconcileLib.applyActions(db, cfg, [{ kind: 'shutdown', udid, name: row.name, why: 'manual shutdown' }], { log })[0];
+  const [action] = reconcileLib.applyActions(db, cfg, [{ kind: 'shutdown', udid, name: row.name, why: 'manual shutdown' }], { log });
+  if (action.error) throw new slots.SimPilotError(action.errorCode || 'shutdown', action.error);
+  if (action.skipped) throw new slots.SimPilotError('busy', action.skipped);
+  return action;
 }
 
 async function bench(a) {
@@ -324,7 +327,8 @@ async function main() {
   throw usage(`unknown command: ${a._.join(' ')}\n\n${USAGE}`);
 }
 
-const EXIT = { usage: 2, 'not-owner': 3, 'no-slot': 75, gate: 75, busy: 75, 'boot-lock': 75, timeout: 75, cancelled: 75, resources: 75, verify: 5, doctor: 5, boot: 5, shutdown: 5, log: 5 };
+const EXIT = { usage: 2, 'not-owner': 3, 'no-slot': 75, gate: 75, busy: 75, 'boot-lock': 75, 'boot-lock-lost': 75,
+  observe: 75, timeout: 75, cancelled: 75, resources: 75, verify: 5, doctor: 5, boot: 5, shutdown: 5, log: 5 };
 if (require.main === module) main().catch(e => {
   process.stderr.write(`simpilot: ${e.message}\n`);
   if (e.detail && process.env.SIMPILOT_DEBUG) process.stderr.write(JSON.stringify(e.detail, null, 2) + '\n');

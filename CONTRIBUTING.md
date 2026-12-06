@@ -3,7 +3,7 @@
 Thanks for your interest. SimPilot is small on purpose: one Node.js CLI, no runtime dependencies, one SQLite file,
 one launchd agent. Please keep it that way.
 
-> **Feature freeze.** Until 0.3, only bug fixes, hardening, tests, documentation and compatibility work are being
+> **Feature freeze.** Only bug fixes, hardening, tests, documentation and compatibility work are being
 > merged. Feature ideas are welcome as issues for later.
 
 ## Ground rules

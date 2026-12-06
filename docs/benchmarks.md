@@ -1,9 +1,8 @@
 # Benchmarks
 
 How much memory and settle time SimSlim profiles save on an iOS simulator, measured with `simpilot profile bench`.
-The built-in rows can be reproduced on any Mac with SimPilot and SimSlim. The project rows came from real but
-private projects: they are anonymized (no names, paths, UDIDs or bundle IDs) and cannot be reproduced exactly
-outside the original machine.
+The commands below repeat the built-in profile measurements on a compatible setup. The project rows describe
+private workloads with names, paths, UDIDs, and bundle IDs removed.
 
 ## Environment of the published numbers
 

@@ -11,35 +11,45 @@ Hardening and release preparation. No new features.
 
 - **Lease recovery vs. heartbeats.** The reconciler could free a lease whose owner sent a heartbeat (or finished
   its hand-over) between planning and applying, and could shut down a simulator that was leased and released in
-  that window. Every reconcile action is now a compare-and-set against the state it was planned from.
+  that window. Recovery and shutdown compare the current lease or slot with the state they planned from.
+  Heartbeats return lease details from the same atomic update.
 - **Stale-lock cleanup.** Reclaiming a stale lock deleted by name only and could remove a newer holder of the same
   lock. Only the exact lock judged stale (name, token, expiry) is deleted now.
 - **Boot-lock expiry.** The device lock expired after 8 minutes while a profile switch alone may take up to 15.
-  It is now refreshed before every blocking device step, its TTL exceeds the longest step, and an operation that
-  lost its lock stops before touching the device again. The reconcile lock is refreshed per action.
+  Locks with a live holder now survive expiry. The boot lock refreshes before each device step, and a worker that
+  loses its lock stops before the next step. The reconcile lock is refreshed per action.
 - **PID reuse.** Liveness checks compared pids only. Owners, lock holders and queue waiters are now identified by
-  pid + process start time, so a reused pid no longer keeps a dead owner's lease, lock or ticket alive.
+  PID and UTC process start time, so agents in different time zones agree on the holder's identity. Existing
+  local-time records fall back to PID checks until those leases, locks, and tickets end.
 - **Warm simulators under critical pressure.** Already-booted simulators were handed out regardless of memory.
-  Nothing is handed out while memory is beyond the critical (`resources.postBoot`) thresholds.
+  Critical memory pressure blocks warm leases at both scheduling and handover.
 - **Capacity with outside simulators.** Booting simulators were not counted, and nothing reacted when simulators
   started outside SimPilot pushed the machine over `maxConcurrentSimulators`. Booting ones count now, and the
   reconciler shuts down idle, unreferenced pool simulators (least recently used first) until the machine is back at
-  capacity. Leased, busy and non-pool simulators are never touched.
+  capacity. Each new boot rechecks capacity under the boot lock to catch external boots after scheduling.
 - **Fail-safe observation.** A failing `simctl list` looked like "no devices" (every free slot could be quarantined),
   a failing `ps` looked like "no processes" (no protection for running work), and a failing `sysctl` let the memory
   gate pass. Observation failures now abort the pass or grant nothing; unknown memory pressure closes the boot gate
-  but never causes a shutdown; `release --shutdown` without observation defers the shutdown to the reconciler.
+  but never causes a shutdown. A missing Xcode testing or previews device set counts as empty. Malformed listings
+  and other listing failures still abort observation.
+- **Shutdown ownership.** Release must atomically reserve the slot for shutdown, and a second release cannot clear
+  that reservation. A failed release shutdown frees the lease and leaves shutdown pending. Pressure rollback also
+  defers shutdown if a process has attached or process inspection fails.
+- **CLI exit codes.** Observation and lost boot locks return 75. Manual shutdown propagates failed or skipped actions.
+- **FIFO order.** Grants use the SQLite ticket insertion order, including when a waiter took its timestamp before
+  an earlier ticket committed.
 - **Validation false positives.** The logging process name and `[subsystem:category]` tag were treated as evidence of
   a call into a disabled service. Only the message text counts now.
 - **Validation false negatives.** `launchd_sim` truncates requestor names to 15 characters, so long app and
   extension executables were classified as system noise; ExtensionKit extensions under `Extensions/` were ignored.
-  Both are attributed to the app now.
+  Both are attributed to the app now. When `run` receives a wider warm profile, validation uses its actual disabled
+  services and records the result against its fingerprint.
 - **Learned features.** Concurrent learners could lose each other's updates, and an unreadable learned file was
   silently replaced. Writes are serialized through the state database, and an unreadable file is never
   overwritten.
 - **Profile fallback.** Features of app-facing system UI (document/photo pickers) were learned permanently after any
   failed run, even when the failure was unrelated. They are now tried for the one bounded retry and learned only if
-  that retry passes.
+  that retry passes. A persistence error is logged and preserves the successful command result.
 - **Node.js compatibility.** `npm test` failed before Node 26 (`node --test <dir>`), and binding `undefined` to
   SQLite failed on Node 22/24 when recording findings. The transaction helper no longer needs
   `DatabaseSync.isTransaction` (Node ≥ 22.16), so the minimum is Node 22.13. Node 22's SQLite experimental warning is
@@ -48,7 +58,7 @@ Hardening and release preparation. No new features.
 
 ### Added
 
-- Regression tests for every confirmed issue (`test/hardening.test.js`), 60 unit tests in total.
+- Regression tests for the hardening findings (`test/hardening.test.js`).
 - GitHub Actions CI: unit tests on macOS with Node 22.13.0, 22, 24 and 26.
 - `doctor` checks that `simctl` can list devices and reports unreadable memory pressure; `status` shows
   observation failures instead of crashing.
@@ -65,7 +75,7 @@ Hardening and release preparation. No new features.
 
 ## [0.2.0] — 2026-12-06
 
-First public release.
+Initial public repository.
 
 - Fixed simulator pool with atomic leases, ownership tokens, heartbeats, TTL and strict-owner leases.
 - FIFO queue with grant planning across waiters; warm-slot reuse; one boot at a time, held until the simulator
@@ -79,5 +89,5 @@ First public release.
   simulators in use by host processes.
 - Agent instructions for Claude Code and Codex; `status`, `doctor`, `compat`, `cleanup`.
 
-[0.2.1]: https://github.com/haithamassoli44/SimPilot/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/haithamassoli44/SimPilot/releases/tag/v0.2.0
+[0.2.1]: https://github.com/haithamassoli44/SimPilot/compare/92cc270...v0.2.1
+[0.2.0]: https://github.com/haithamassoli44/SimPilot/tree/92cc270

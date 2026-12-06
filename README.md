@@ -48,7 +48,8 @@ mkdir -p ~/.local/bin && ln -s ~/tools/simpilot/bin/simpilot.js ~/.local/bin/sim
 simpilot --help
 ```
 
-There is no npm or Homebrew package yet; updating is `git -C ~/tools/simpilot pull` (or check out a newer tag).
+For a tag-based install, fetch tags with `git -C ~/tools/simpilot fetch --tags`, then switch to the desired release tag.
+Distribution is currently through GitHub.
 
 Create the pool once with a device type and runtime you already have (`xcrun simctl list devicetypes`,
 `xcrun simctl list runtimes`). SimPilot never creates simulators itself, and never touches any other simulator:
@@ -144,26 +145,24 @@ overrides completely, so services disabled by an earlier profile come back; app 
 untouched. Before hand-over, `simslim verify` must match exactly (one automatic repair, else the slot is quarantined) and
 `simslim doctor` must pass for every service the profile keeps.
 
-**Leases.** A lease ends when released, when its TTL passes without a heartbeat (default 15 min), or — for `run` and
-`--owner-pid` — when the owner process dies. Processes are identified by pid *and* start time, so a reused pid never
-keeps a dead owner's lease alive. Expired leases whose simulator is still used by a host process are extended, never
-recovered. While a slot is being prepared, the lease is tied to the acquiring process: if it crashes mid-switch, the
-slot is freed and its profile marked unknown, so the next lease re-applies and re-verifies it. The reconciler plans
-from a snapshot and applies every action as a compare-and-set: a heartbeat that arrives in between wins.
+**Leases.** A lease ends when released, when its TTL passes without a heartbeat (default 15 min), or, for `run` and
+`--owner-pid`, when the owner dies. SimPilot tracks the PID and UTC process start time to detect PID reuse. It uses
+PID-only checks for existing local-time records until they clear. Expired leases with an attached host process
+are extended. If preparation crashes mid-switch, the reconciler marks the profile unknown so the next lease
+reapplies and verifies it. Recovery checks the original lease snapshot, so a concurrent heartbeat wins.
 
 **Resources.** A new boot needs: booted simulators (pool + external + Xcode clones) below `maxConcurrentSimulators`;
 memory pressure ≤ `normal.maxPressureLevel` and available ≥ `normal.minAvailPct` (a relaxed, configurable rule applies to
 the first simulator so work can always progress); no other boot in flight; the slot's reboot cooldown over. Once closed,
-the gate reopens only after resources stayed OK for `reopenAfterSec` (hysteresis). After boot + settle, resources are
-checked again: failing shuts the new simulator down, holds new boots for `holdAfterFailSec` and re-queues the request
-at its original position. Idle simulators are shut down early when the host is under real pressure. Beyond the
-post-boot thresholds nothing is handed out at all, not even a warm simulator. When simulators started outside
-SimPilot push the machine over capacity, idle pool simulators are shut down (least recently used first); leased, busy
-and non-pool simulators are never touched.
+the gate reopens only after resources stay within limits for `reopenAfterSec` (hysteresis). SimPilot checks capacity
+again under the boot lock, then checks critical pressure before handing over any simulator, including warm slots.
+If pressure becomes critical after a boot, SimPilot holds new boots for `holdAfterFailSec`, re-queues a waiting
+request at its original position, and shuts down the new simulator only if process inspection confirms it is idle.
+The reconciler handles deferred shutdowns and excess capacity by shutting down eligible idle pool simulators.
 
 **Failing safe.** If `simctl` or `ps` cannot be read, SimPilot grants nothing and the reconciler changes nothing: an
-empty answer is never taken to mean "no devices" or "no processes". Unreadable memory pressure keeps new boots paused
-and never triggers a shutdown.
+empty answer is never taken to mean "no devices" or "no processes". Xcode testing and previews sets count as empty
+when Xcode reports that their paths do not exist. Unreadable memory pressure keeps new boots paused.
 
 **Validation.** `simpilot validate` (or `run --validate`) reads the simulator's unified log since the lease started.
 The precise signal is `launchd_sim`'s `failed lookup: name = <mach service>, requestor = <process>`; Mach service names

@@ -31,7 +31,7 @@ test('reservation is atomic across processes: 12 racers, 3 slots => exactly 3 wi
   assert.equal(new Set(wins).size, 3);
 });
 
-test('FIFO fairness across processes: 6 agents, 3 slots, grants follow arrival order', async () => {
+test('FIFO fairness across processes: grants follow insertion order even when timestamps disagree', async () => {
   const file = path.join(tmp, 'fifo.db');
   dbm.open(file).close();
   const worker = `
@@ -42,9 +42,16 @@ test('FIFO fairness across processes: 6 agents, 3 slots, grants follow arrival o
     const obs={live:{S1:{state:'Booted'},S2:{state:'Booted'},S3:{state:'Booted'}},refs:{},bootedCount:3,pressure:{level:1,availPct:80}};
     const req={name:'p',fingerprint:'fp',disabled:[],file:null};
     const token='tok'+process.argv[2]; const now=Date.now();
-    db.prepare('INSERT INTO queue(token,owner,pid,created_at,polled_at,req) VALUES(?,?,?,?,?,?)').run(token,'w'+process.argv[2],process.pid,now,now,JSON.stringify(req));
+    const enqueued = () => db.prepare("SELECT seq FROM sqlite_sequence WHERE name='queue'").get()?.seq ?? 0;
+    dbm.tx(db, () => db.prepare('INSERT INTO queue(token,owner,pid,created_at,polled_at,req) VALUES(?,?,?,?,?,?)')
+      .run(token,'w'+process.argv[2],process.pid,1000-enqueued(),now,JSON.stringify(req)));
     process.stdout.write('enq '+process.argv[2]+' '+now+'\\n');
-    (async()=>{ for(;;){ lease.schedulePass(db,cfg,obs,idx);
+    (async()=>{
+      while (enqueued() < 6) {
+        if (Date.now() - now > 15_000) throw new Error('timed out waiting for test agents to enqueue');
+        await new Promise(r=>setTimeout(r,20));
+      }
+      for(;;){ lease.schedulePass(db,cfg,obs,idx);
       const t=db.prepare('SELECT * FROM queue WHERE token=?').get(token);
       db.prepare('UPDATE queue SET polled_at=? WHERE token=?').run(Date.now(),token);
       if(t.state==='granted'){ process.stdout.write('grant '+process.argv[2]+' '+Date.now()+' '+t.udid+'\\n');
@@ -69,7 +76,7 @@ test('FIFO fairness across processes: 6 agents, 3 slots, grants follow arrival o
   assert.ok(res.every(r => /grant \d+ \d+ S\d/.test(r.o)));
 });
 
-test('device lock is exclusive, expires, and is reclaimed from a dead holder', () => {
+test('device lock is exclusive and is reclaimed from a dead holder', () => {
   const db = dbm.open(path.join(tmp, 'lock.db'));
   assert.equal(slots.acquireLock(db, 'boot', 't1', 'a', 60000), true);
   assert.equal(slots.acquireLock(db, 'boot', 't2', 'b', 60000), false);

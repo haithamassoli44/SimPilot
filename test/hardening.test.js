@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const dbm = require('../lib/db');
 const host = require('../lib/host');
 const slots = require('../lib/slots');
@@ -29,7 +29,7 @@ const cfg = merge(DEFAULTS, { pool: [{ name: 'S1', udid: 'S1' }, { name: 'S2', u
 const freshDb = name => { const db = dbm.open(path.join(tmp, `${name}.db`)); slots.syncSlots(db, cfg); return db; };
 const slotRow = (db, udid) => db.prepare('SELECT * FROM slots WHERE udid=?').get(udid);
 const DEAD_PID = 99998;                                 // never alive in practice (checked below)
-const WRONG_START = 'Mon Jan 1 00:00:00 2001';
+const WRONG_START = 'utc:Mon Jan 1 00:00:00 2001';
 const withEnv = (k, v, fn) => { const old = process.env[k]; process.env[k] = v; try { return fn(); } finally { if (old === undefined) delete process.env[k]; else process.env[k] = old; } };
 const withEnvAsync = async (k, v, fn) => { const old = process.env[k]; process.env[k] = v; try { return await fn(); } finally { if (old === undefined) delete process.env[k]; else process.env[k] = old; } };
 
@@ -113,9 +113,9 @@ test('#2 reclaiming a stale lock never deletes a newer holder of the same name',
   assert.equal(db.prepare(`SELECT token FROM locks WHERE name='boot'`).get()?.token, 'new');
 });
 
-test('#2 a stale lock is still reclaimed when nobody took it over', () => {
+test('#2 a stale lock without a recorded holder is still reclaimed', () => {
   const db = freshDb('l2b');
-  db.prepare(`INSERT INTO locks(name,token,owner,expires_at,pid) VALUES('boot','old','a',?,?)`).run(Date.now() - 1, process.pid);
+  db.prepare(`INSERT INTO locks(name,token,owner,expires_at) VALUES('boot','old','a',?)`).run(Date.now() - 1);
   applyActions(db, cfg, planReconcile(state(db)));
   assert.equal(db.prepare('SELECT COUNT(*) n FROM locks').get().n, 0);
 });
@@ -138,7 +138,10 @@ test('#3 the boot lock is refreshed before each step; a lost lock stops the oper
     assert.ok(db.prepare(`SELECT expires_at FROM locks WHERE name='boot'`).get().expires_at > Date.now() + 60_000);
     assert.equal(slots.acquireLock(db, 'boot', 'other', 'x', 60_000), false);
     expire();
-    assert.equal(slots.acquireLock(db, 'boot', 'other', 'x', 60_000), true);   // now someone did
+    assert.equal(slots.acquireLock(db, 'boot', 'other', 'x', 60_000), false);  // a slow live holder cannot be superseded
+    assert.equal(planReconcile(state(db)).some(a => a.kind === 'reclaim-lock'), false);
+    slots.releaseLock(db, 'boot', 'mine');                        // simulate losing the DB row
+    assert.equal(slots.acquireLock(db, 'boot', 'other', 'x', 60_000), true);
     step('bootstatus'); touched.push('bootstatus');
     return {};
   }), e => e.code === 'boot-lock-lost');
@@ -149,7 +152,7 @@ test('#3 the boot lock is refreshed before each step; a lost lock stops the oper
 // ---------- 4. pid reuse ----------
 test('#4 liveness compares the process start time, not just the pid', () => {
   const me = host.selfStart();
-  assert.match(me, /^\w{3} \w{3} \d+ \d\d:\d\d:\d\d \d{4}$/);
+  assert.match(me, /^utc:\w{3} \w{3} \d+ \d\d:\d\d:\d\d \d{4}$/);
   assert.equal(host.isAlive(process.pid, me), true);
   assert.equal(host.isAlive(process.pid, WRONG_START), false);    // same pid, different process
   assert.equal(host.isAlive(process.pid, null), true);            // legacy rows without a start time
@@ -362,4 +365,201 @@ test('#9 advisory features are tried once and learned only if the retry passes',
   // without the opt-in flag there is no retry at all
   let n = 0; r = await runCommand(db, cfg, () => ({ projectId: 'p', task: 't', name: 'b', fingerprint: 'fp1' }), {}, ['x'], () => {}, async () => { n++; return { code: 1, validation: { status: 'fail', advisoryFeatures: [], appImpacting: [] } }; });
   assert.equal(n, 1);
+});
+
+test('process identity agrees across time zones and handles existing local-time records conservatively', () => {
+  const script = `const host = require('./lib/host'); const p = +process.argv[1];
+    console.log(JSON.stringify([host.procStart(p), host.ps().get(p).start]));`;
+  const observeIn = TZ => {
+    const child = spawnSync(process.execPath, ['-e', script, String(process.pid)], {
+      cwd: path.join(__dirname, '..'), env: { ...process.env, TZ }, encoding: 'utf8',
+    });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const utc = observeIn('UTC');
+  assert.deepEqual(observeIn('America/Los_Angeles'), utc);
+  assert.deepEqual(utc, [host.selfStart(), host.selfStart()]);
+  assert.equal(host.isAlive(process.pid, 'Mon Jan 1 00:00:00 2001'), true);
+  assert.equal(host.isAlive(DEAD_PID, 'Mon Jan 1 00:00:00 2001'), false);
+});
+
+test('missing optional simulator sets are empty, but other listing failures abort observation', () => {
+  const bin = path.join(tmp, 'fake-xcrun');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'xcrun'), `#!/bin/sh
+if [ "$2" = "--set" ] || [ "$SIMPILOT_TEST_MISSING_DEFAULT" = "1" ]; then
+  if [ "$3" = "testing" ] && [ "$SIMPILOT_TEST_BROKEN_SET" = "1" ]; then
+    echo "service unavailable" >&2; exit 1
+  fi
+  echo "Provided set path does not exist." >&2; exit 1
+fi
+if [ "$SIMPILOT_TEST_MALFORMED_DEVICES" = "1" ]; then echo '{"devices":[]}'; exit 0; fi
+echo '{"devices":{"test-runtime":[{"udid":"S1","state":"Shutdown","name":"S1"}]}}'
+`, { mode: 0o755 });
+  withEnv('PATH', bin + path.delimiter + process.env.PATH, () => {
+    assert.deepEqual(host.devices().map(d => [d.udid, d.set]), [['S1', 'default']]);
+    withEnv('SIMPILOT_TEST_BROKEN_SET', '1', () => assert.throws(() => host.devices(), /service unavailable/));
+    withEnv('SIMPILOT_TEST_MISSING_DEFAULT', '1', () => assert.throws(() => host.devices(), /set path does not exist/));
+    withEnv('SIMPILOT_TEST_MALFORMED_DEVICES', '1', () => assert.throws(() => host.devices(), /no device list/));
+  });
+});
+
+test('release cannot shut down or free a replacement lease acquired during observation', t => {
+  const db = freshDb('release-race');
+  db.exec(`UPDATE slots SET state='reserved', token='old', phase='ready' WHERE udid='S1'`);
+  t.mock.method(host, 'hostRefs', () => []);
+  t.mock.method(slots, 'deviceState', () => {
+    db.exec(`UPDATE slots SET token='new' WHERE udid='S1'`);
+    return 'Booted';
+  });
+  const shutdown = t.mock.method(slots, 'shutdownSlot', () => {});
+  assert.throws(() => lease.release(db, cfg, 'old', { shutdown: true }), e => e.code === 'not-owner');
+  assert.equal(shutdown.mock.callCount(), 0);
+  assert.equal(slotRow(db, 'S1').token, 'new');
+});
+
+test('a concurrent release cannot clear the shutdown reservation', t => {
+  const db = freshDb('release-in-progress');
+  db.exec(`UPDATE slots SET state='reserved', token='mine', phase='ready' WHERE udid='S1'`);
+  t.mock.method(host, 'hostRefs', () => []);
+  t.mock.method(slots, 'deviceState', () => 'Booted');
+  t.mock.method(slots, 'shutdownSlot', () => {
+    assert.throws(() => lease.release(db, cfg, 'mine'), e => e.code === 'busy');
+    assert.equal(slotRow(db, 'S1').phase, 'shutting-down');
+  });
+  assert.equal(lease.release(db, cfg, 'mine', { shutdown: true }).shutdown, true);
+  assert.equal(slotRow(db, 'S1').state, 'free');
+});
+
+test('failed release shutdown clears the lease and leaves the shutdown pending', t => {
+  const db = freshDb('failed-release-shutdown');
+  db.exec(`UPDATE slots SET state='reserved', token='mine', phase='ready' WHERE udid='S1'`);
+  t.mock.method(host, 'hostRefs', () => []);
+  t.mock.method(slots, 'deviceState', () => 'Booted');
+  t.mock.method(slots, 'shutdownSlot', () => { throw new slots.SimPilotError('shutdown', 'simctl failed'); });
+  assert.throws(() => lease.release(db, cfg, 'mine', { shutdown: true }), e => e.code === 'shutdown');
+  assert.equal(slotRow(db, 'S1').state, 'free');
+  assert.equal(slotRow(db, 'S1').pending_shutdown, 1);
+});
+
+test('post-boot pressure rollback defers shutdown when a process has attached or inspection fails', async t => {
+  const db = freshDb('postboot-refs');
+  const request = { ...MIN, doctor: [], pinUdid: 'S1' };
+  t.mock.method(host, 'devices', () => [{ udid: 'S1', state: 'Shutdown' }]);
+  let busy = false;
+  t.mock.method(host, 'pressure', () => busy ? { level: 4, availPct: 10 } : { level: 1, availPct: 60 });
+  const refs = t.mock.method(host, 'hostRefs', () => busy ? [{ kind: 'test-driver', pid: process.pid }] : []);
+  t.mock.method(slots, 'prepare', async () => { busy = true; return { booted: true, name: 'S1' }; });
+  const shutdown = t.mock.method(slots, 'shutdownSlot', () => {});
+
+  await assert.rejects(lease.acquire(db, cfg, request, { wait: false }), /post-boot memory pressure/);
+  assert.equal(shutdown.mock.callCount(), 0);
+  assert.equal(slotRow(db, 'S1').pending_shutdown, 1);
+  assert.equal(slotRow(db, 'S1').state, 'free');
+
+  busy = false;
+  db.prepare("DELETE FROM meta WHERE k='gate'").run();
+  refs.mock.mockImplementation(() => { if (busy) throw new host.ObserveError('ps unavailable'); return []; });
+  await assert.rejects(lease.acquire(db, cfg, request, { wait: false }), /post-boot memory pressure/);
+  assert.equal(shutdown.mock.callCount(), 0);
+  assert.equal(slotRow(db, 'S1').pending_shutdown, 1);
+
+  busy = false;
+  db.prepare("DELETE FROM meta WHERE k='gate'").run();
+  refs.mock.mockImplementation(() => []);
+  await assert.rejects(lease.acquire(db, cfg, request, { wait: false }), /post-boot memory pressure/);
+  assert.equal(shutdown.mock.callCount(), 1);
+  assert.equal(slotRow(db, 'S1').pending_shutdown, 0);
+});
+
+test('a verified warm slot is not handed over if pressure turns critical during preparation', async t => {
+  const db = freshDb('warm-pressure');
+  const request = { ...MIN, doctor: [], pinUdid: 'S1' };
+  db.prepare("UPDATE slots SET profile_fp=? WHERE udid='S1'").run(MIN.fingerprint);
+  t.mock.method(host, 'devices', () => [{ udid: 'S1', state: 'Booted' }]);
+  t.mock.method(host, 'hostRefs', () => []);
+  let verified = false;
+  t.mock.method(host, 'pressure', () => verified ? { level: 4, availPct: 10 } : { level: 1, availPct: 60 });
+  t.mock.method(slots, 'prepare', async () => { verified = true; return { booted: false }; });
+  const shutdown = t.mock.method(slots, 'shutdownSlot', () => {});
+  await assert.rejects(lease.acquire(db, cfg, request, { wait: false }), /memory pressure/);
+  assert.equal(shutdown.mock.callCount(), 0);
+  assert.equal(slotRow(db, 'S1').state, 'free');
+});
+
+test('an external boot after the grant is counted before booting a pool simulator', async t => {
+  const db = freshDb('external-during-prepare');
+  const request = { ...MIN, doctor: [], pinUdid: 'S1' };
+  const devices = [{ udid: 'S1', state: 'Shutdown' }];
+  let snapshots = 0;
+  db.prepare("UPDATE slots SET profile_fp=?, profile_file=? WHERE udid='S1'").run(MIN.fingerprint, MIN.file);
+  t.mock.method(host, 'devices', () => ++snapshots === 1 ? devices : [...devices, { udid: 'outside', state: 'Booting' }]);
+  t.mock.method(host, 'hostRefs', () => []);
+  t.mock.method(host, 'pressure', () => ({ level: 1, availPct: 60 }));
+  const verify = t.mock.method(simslim, 'verify', () => ({ ok: true }));
+  await withEnvAsync('SIMPILOT_FAIL_CMDS', 'xcrun', () => assert.rejects(
+    lease.acquire(db, merge(cfg, { maxConcurrentSimulators: 1 }), request, { wait: false }), /capacity 1\/1/
+  ));
+  assert.equal(verify.mock.callCount(), 0);
+  const abandoned = db.prepare("SELECT detail FROM events WHERE kind='prepare-abandoned'").get();
+  assert.match(JSON.parse(abandoned.detail).why, /capacity 1\/1/);
+  assert.equal(slotRow(db, 'S1').state, 'free');
+});
+
+test('advisory learning failure preserves a passing retry and its result', async () => {
+  const db = freshDb('advisory-write-failure');
+  const projectId = 'proj-corrupt-advisory';
+  const file = validation.learnedFile(projectId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{ broken');
+  const resolveReq = ({ extraFeatures = [] }) => ({
+    projectId, task: 'ui', name: 'ui', fingerprint: extraFeatures.length ? 'wide' : 'base',
+  });
+  const logs = [];
+  const runAttempt = async (_db, _cfg, req) => req.fingerprint === 'wide'
+    ? { code: 0, validation: { status: 'pass' } }
+    : { code: 1, validation: { status: 'pass', advisoryFeatures: ['icloud'], appImpacting: [] } };
+  const result = await runCommand(db, cfg, resolveReq, { retryOnProfileFailure: true }, ['test'], msg => logs.push(msg), runAttempt);
+  assert.equal(result.code, 0);
+  assert.equal(result.attempts.length, 2);
+  assert.match(logs.join('\n'), /advisory features.*unreadable/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ broken');
+});
+
+test('run validation scans and records the actual profile of a warm superset', async t => {
+  const db = freshDb('superset-validation');
+  const file = path.join(tmp, 'stock.json');
+  writeJSONAtomic(file, { name: 'stock', except: [...idx.byId.keys()], keep: [] });
+  t.mock.method(lease, 'acquire', async () => ({ udid: 'S1', name: 'S1', fingerprint: 'stock-fp', exact: false, token: 'mine' }));
+  t.mock.method(lease, 'leaseByToken', () => ({ profile_file: file }));
+  t.mock.method(lease, 'release', () => ({}));
+  const scan = t.mock.method(validation, 'scan', () => ({ status: 'pass', appImpacting: [], suggestFeatures: [] }));
+  const record = t.mock.method(validation, 'record', () => ({}));
+  const request = { ...MIN, projectId: 'proj-superset', task: 'ui' };
+  const r = await runCommand(db, cfg, () => request, { validate: true }, [process.execPath, '-e', '']);
+  assert.equal(r.code, 0);
+  assert.deepEqual(scan.mock.calls[0].arguments[0].disabled, new Set());
+  assert.equal(record.mock.calls[0].arguments[2].fingerprint, 'stock-fp');
+});
+
+test('CLI reports observation and manual shutdown failures with their defined exit codes', () => {
+  const file = path.join(tmp, 'exit-config.json');
+  const dbFile = path.join(tmp, 'exit.db');
+  const udid = '00000000-0000-4000-8000-00000000a002';
+  const cliConfig = { pool: [{ udid, name: 'pool' }] };
+  writeJSONAtomic(file, cliConfig);
+  const db = dbm.open(dbFile);
+  slots.syncSlots(db, cliConfig);
+  db.close();
+  const cli = (failure, ...args) => spawnSync(process.execPath, [path.join(__dirname, '../bin/simpilot.js'), ...args], {
+    env: { ...process.env, SIMPILOT_CONFIG: file, SIMPILOT_DB: dbFile, SIMPILOT_FAIL_CMDS: failure }, encoding: 'utf8',
+  });
+  const observation = cli('xcrun', 'cleanup', '--dry-run');
+  assert.equal(observation.status, 75, observation.stderr);
+  const shutdown = cli('xcrun', 'slot', 'shutdown', '--udid', udid);
+  assert.equal(shutdown.status, 5, shutdown.stderr);
+  assert.match(shutdown.stderr, /simctl shutdown failed/);
+  const shutdownWithoutObservation = cli('ps', 'slot', 'shutdown', '--udid', udid);
+  assert.equal(shutdownWithoutObservation.status, 75, shutdownWithoutObservation.stderr);
 });
