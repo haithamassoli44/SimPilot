@@ -23,7 +23,7 @@ const USAGE = `simpilot — shared iOS simulator pool with per-project, per-task
 
 Leases
   simpilot acquire  [--project <dir>] [--task <t>] [--features a,b] [--expand] [--profile builtin:<name>|<file>]
-                    [--owner <name>] [--owner-pid <pid>] [--ttl <sec>] [--allow-superset] [--no-wait] [--max-wait <sec>] [--json]
+                    [--owner <name>] [--owner-pid <pid>] [--ttl <sec>] [--allow-superset] [--no-wait] [--max-wait <sec>] [--slot <name>] [--json]
   simpilot heartbeat --token <t> [--ttl <sec>]
   simpilot release  --token <t> [--shutdown]
   simpilot run      [acquire options] [--validate --bundle <id>] [--retry-on-profile-failure] [--shutdown] -- <command…>
@@ -85,6 +85,14 @@ function resolveReq(a, { expand = false } = {}) {
   return profiles.resolve({ project, task, features: list(a.features) });
 }
 
+/** --slot <name|udid>: pin to one pool slot (debugging, data-preservation checks). Agents should not need it. */
+function withSlot(cfg, a, req) {
+  if (!a.slot) return req;
+  const s = cfg.pool.find(p => p.name === a.slot || p.udid === a.slot);
+  if (!s) throw usage(`--slot ${a.slot} is not a pool slot`);
+  return { ...req, pinUdid: s.udid };
+}
+
 function ctx() { const cfg = loadConfig(); if (!cfg.pool.length) throw Object.assign(new Error('no pool configured: add {name, udid} entries to "pool" in config.json'), { exit: 4 }); return { cfg, db: dbm.open() }; }
 
 const leaseEnv = x => [
@@ -94,7 +102,7 @@ const leaseEnv = x => [
 
 async function acquireCmd(a) {
   const { cfg, db } = ctx();
-  const req = resolveReq(a);
+  const req = withSlot(cfg, a, resolveReq(a));
   let token = null;
   const onSig = sig => () => { if (token) lease.abort(db, token, `signal ${sig}`); process.exit(130); };
   const sigs = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(s => [s, onSig(s)]); for (const [s, h] of sigs) process.on(s, h);
@@ -196,11 +204,11 @@ async function bench(a) {
 
 function printStatus(s) {
   const g = s.gate.open === false ? `CLOSED (${s.gate.reason || s.gate.holdReason})` : 'open';
-  console.log(`booted ${s.capacity.booted}/${s.capacity.max} · pressure ${s.pressure.level} · available ${s.pressure.availPct}% · swap ${s.pressure.swapUsedMB} MB · boot gate ${g} · boot lock ${s.bootLock ? s.bootLock.owner : 'free'} · daemon ${s.daemon.loaded ? s.daemon.state : 'not loaded'}`);
+  console.log(`booted ${s.capacity.booted}/${s.capacity.max} · pressure ${s.pressure.level} · available ${s.pressure.availPct}% · swap ${s.pressure.swapUsedMB} MB · boot gate ${g} · boot lock ${s.bootLock ? s.bootLock.owner : 'free'} · reconciler ${s.daemon.loaded ? 'loaded' : 'NOT loaded'}`);
   for (const x of s.slots) {
     const l = x.lease;
     console.log(`  ${x.name.padEnd(10)} ${x.udid}  ${x.state.padEnd(11)} ${x.device.padEnd(8)} ${(x.profile || 'unknown').slice(0, 38).padEnd(38)}${x.validation && x.validation !== 'static' ? ` [${x.validation}]` : ''}`
-      + (l ? `  lease:${l.owner} ${l.phase}${l.task ? ` task=${l.task}` : ''}${l.expiresInSec !== null ? ` expires ${l.expiresInSec}s` : ''}${l.ownerAlive ? '' : ' (owner pid gone)'}` : '')
+      + (l ? `  lease:${l.owner} ${l.phase}${l.task ? ` task=${l.task}` : ''}${l.expiresInSec !== null ? ` expires ${l.expiresInSec}s` : ''}${l.strict && !l.ownerAlive ? ' (owner pid gone)' : ''}` : '')
       + (x.idleSec !== null ? `  idle ${x.idleSec}s` : '') + (x.hostRefs.length ? `  in use: ${x.hostRefs.join(',')}` : '')
       + (x.pendingShutdown ? '  shutdown pending' : '') + (x.note ? `  note: ${x.note}` : ''));
   }
@@ -222,7 +230,7 @@ async function main() {
     case 'run': {
       const cmdArgs = a['--']; if (!cmdArgs?.length) throw usage('run needs a command after --');
       const { cfg, db } = ctx();
-      const r = await runCommand(db, cfg, o => resolveReq(a, o), {
+      const r = await runCommand(db, cfg, o => withSlot(cfg, a, resolveReq(a, o)), {
         owner: a.owner || `run:${path.basename(cmdArgs[0])}`, ttlSec: a.ttl ? +a.ttl : undefined, allowSuperset: a['allow-superset'] ? true : undefined,
         maxWaitSec: a['max-wait'] ? +a['max-wait'] : undefined, wait: a.wait !== false, validate: !!a.validate, bundle: a.bundle,
         appProcesses: list(a['app-process']), retryOnProfileFailure: !!a['retry-on-profile-failure'], shutdown: !!a.shutdown }, cmdArgs, log);

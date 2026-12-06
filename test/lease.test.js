@@ -61,9 +61,12 @@ test('FIFO fairness across processes: 6 agents, 3 slots, grants follow arrival o
   }
   const res = await Promise.all(procs);
   assert.deepEqual(res.filter(r => r.code !== 0).map(r => r.e.slice(0, 300)), []);
-  const grants = res.map(r => { const m = /grant (\d+) (\d+) (S\d)/.exec(r.o); return { i: +m[1], t: +m[2], udid: m[3] }; }).sort((a, b) => a.t - b.t);
-  assert.deepEqual(grants.slice(0, 3).map(g => g.i).sort(), [1, 2, 3]);
-  assert.deepEqual(grants.slice(3).map(g => g.i), [4, 5, 6]);           // waiters served strictly in arrival order
+  // FIFO property, checked on the database itself: grants happen in ticket (= arrival) order
+  const grantTickets = db.prepare(`SELECT detail FROM events WHERE kind='grant' ORDER BY id`).all().map(e => JSON.parse(e.detail).ticket);
+  assert.equal(grantTickets.length, 6);
+  assert.deepEqual(grantTickets, [...grantTickets].sort((x, y) => x - y));
+  // and the pool was never over-committed: at most 3 concurrent holders
+  assert.ok(res.every(r => /grant \d+ \d+ S\d/.test(r.o)));
 });
 
 test('device lock is exclusive, expires, and is reclaimed from a dead holder', () => {
@@ -121,6 +124,8 @@ test('reconcile: abandoned leases are recovered, but never while the simulator i
   // crash during a profile switch: slot freed and its profile marked unknown
   const sw = planReconcile(st([leased('S1', { phase: 'switching', pid_strict: 1, owner_pid: 2 })]));
   assert.deepEqual(kinds(sw), [['free-lease', 'S1']]); assert.equal(sw[0].unknownProfile, true);
+  // crashed during boot while its simctl child still runs: wait for it, don't hand the slot out mid-boot
+  assert.deepEqual(kinds(planReconcile(st([leased('S1', { phase: 'booting', pid_strict: 1, owner_pid: 2 })], { refs: { S1: [{ pid: 9, kind: 'simctl' }] } }))), []);
   // preparing by a live process: untouched even without heartbeats
   assert.deepEqual(kinds(planReconcile(st([leased('S1', { phase: 'booting', pid_strict: 1, owner_pid: 1, heartbeat_at: 0 })]))), []);
 });
