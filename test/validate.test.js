@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { labelFor } = require('../lib/machmap');
-const { classifyLine } = require('../bin/sim-manager');
+const { classifyLine } = require('../bin/simpilot');
 
 // Fixture taken from the iOS 27.2 runtime's launchd plists (Label -> MachServices)
 const MAP = {

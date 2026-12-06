@@ -11,21 +11,21 @@ const { FEATURES } = require('../lib/features');
 const { analyze } = require('../lib/analyze');
 const { machMap, labelFor } = require('../lib/machmap');
 
-const USAGE = `sim-manager — shared iOS simulator pool (profiles module)
+const USAGE = `simpilot — shared iOS simulator pool (profiles module)
 
-  sim-manager compat [--udid <booted pool udid>] [--json]     check installed simslim against what we use
-  sim-manager profile features                                list detectable features and their simslim keeps
-  sim-manager profile analyze  <project> [--json]             detect required services (evidence per feature)
-  sim-manager profile generate <project>... [--json]          analyse + persist one profile per task
-  sim-manager profile resolve  --project <dir> --task <t> [--features a,b] [--json]
-  sim-manager profile list | show <project>
-  sim-manager profile override <project> [--task t] [--add f,..] [--remove f,..] [--profile conservative|minimal|stock|<file>] [--certain|--uncertain] [--clear]
-  sim-manager profile bench --spec <builtin:minimal|<project>:<task>> ... [--window 60] [--json]
-  sim-manager profile validate --udid <u> --since <time> --bundle <id> [--project <dir> --task <t> | --profile <file>]   app-workload check: calls into disabled services
+  simpilot compat [--udid <booted pool udid>] [--json]     check installed simslim against what we use
+  simpilot profile features                                list detectable features and their simslim keeps
+  simpilot profile analyze  <project> [--json]             detect required services (evidence per feature)
+  simpilot profile generate <project>... [--json]          analyse + persist one profile per task
+  simpilot profile resolve  --project <dir> --task <t> [--features a,b] [--json]
+  simpilot profile list | show <project>
+  simpilot profile override <project> [--task t] [--add f,..] [--remove f,..] [--profile conservative|minimal|stock|<file>] [--certain|--uncertain] [--clear]
+  simpilot profile bench --spec <builtin:minimal|<project>:<task>> ... [--window 60] [--json]
+  simpilot profile validate --udid <u> --since <time> --bundle <id> [--project <dir> --task <t> | --profile <file>]   app-workload check: calls into disabled services
 
-  sim-manager slot status [--json]
-  sim-manager slot prepare --project <dir> --task <t> [--features a,b] [--udid u] [--owner name] [--json]
-  sim-manager slot release --udid <u> --token <t> [--shutdown] [--force]
+  simpilot slot status [--json]
+  simpilot slot prepare --project <dir> --task <t> [--features a,b] [--udid u] [--owner name] [--json]
+  simpilot slot release --udid <u> --token <t> [--shutdown] [--force]
 
 Tasks: ${Object.keys(profiles.TASKS).join(', ')}.  Exit codes: 0 ok, 2 usage, 3 not owner, 4 config, 5 verify/doctor failed, 75 paused/busy (retry later).`;
 
@@ -41,7 +41,7 @@ function parse(argv) {
 const list = v => (v === undefined || v === true ? [] : [].concat(v).flatMap(s => String(s).split(',')).map(s => s.trim()).filter(Boolean));
 const out = (a, obj, human) => { if (a.json || !human) console.log(JSON.stringify(obj, null, 2)); else human(obj); };
 const gb = b => (b / 1024 ** 3).toFixed(2) + ' GB';
-const log = m => process.stderr.write(`[sim-manager] ${m}\n`);
+const log = m => process.stderr.write(`[simpilot] ${m}\n`);
 
 async function bench(a) {
   const cfg = slots.loadConfig(); const db = dbm.open();
@@ -224,6 +224,6 @@ async function main() {
 }
 
 const EXIT = { 'not-owner': 3, 'no-slot': 75, gate: 75, busy: 75, 'boot-lock': 75, race: 75, verify: 5, doctor: 5, boot: 5, shutdown: 5, 'owner-alive': 3 };
-if (require.main === module) main().catch(e => { process.stderr.write(`sim-manager: ${e.message}\n`); if (e.detail && process.env.SIM_MANAGER_DEBUG) process.stderr.write(JSON.stringify(e.detail, null, 2) + '\n'); process.exitCode = e.exit || EXIT[e.code] || 1; });
+if (require.main === module) main().catch(e => { process.stderr.write(`simpilot: ${e.message}\n`); if (e.detail && process.env.SIMPILOT_DEBUG) process.stderr.write(JSON.stringify(e.detail, null, 2) + '\n'); process.exitCode = e.exit || EXIT[e.code] || 1; });
 
 module.exports = { classifyLine, APP_FACING };

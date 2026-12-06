@@ -1,4 +1,4 @@
-# sim-manager — profiles module
+# simpilot — profiles module
 
 Project- and task-specific SimSlim profiles for the fixed 3-slot iOS 27.2 simulator pool.
 Node ≥ 22 (uses built-in `node:sqlite`), no dependencies. Tested with **simslim 0.15.0**.
@@ -27,12 +27,12 @@ profile ──simslim catalog──► exact disabled-label set ──sha256─�
 * **Tasks**: `minimal`, `notifications`, `media`, `ai-ml`, `widgets`, `full`, `conservative`.
   A task profile = project features ∩ task group. `minimal` is honoured even for uncertain projects (caller's explicit choice).
 * **Fallback**: uncertain projects, or no project, get `conservative ∪ detected` for every non-minimal task.
-* **Overrides**: `~/.config/sim-manager/profiles/overrides/<projectId>.json` (wins) or `<project>/.sim-manager.json`:
+* **Overrides**: `~/.config/simpilot/profiles/overrides/<projectId>.json` (wins) or `<project>/.simpilot.json`:
   ```json
   { "add": ["icloud"], "remove": ["maps"], "certain": true,
     "tasks": { "media": { "add": ["push"] }, "full": { "profile": "conservative" } } }
   ```
-  Edit with `sim-manager profile override <project> …`.
+  Edit with `simpilot profile override <project> …`.
 
 ## Slot hand-over (safe switching)
 
@@ -77,12 +77,12 @@ that simulator's unified log since the session started.
 ## Commands
 
 ```
-sim-manager compat [--udid <booted pool udid>]
-sim-manager profile features | analyze <dir> | generate <dir>... | resolve --project <dir> --task <t> [--features a,b]
-sim-manager profile list | show <dir|id> | override <dir> [--task t] [--add ..] [--remove ..] [--profile ..] [--certain] [--clear]
-sim-manager profile bench --spec builtin:minimal --spec <dir>:<task> ... [--window 60]
-sim-manager profile validate --udid <u> --since "<local time>" --bundle <id> [--project <dir> --task <t>]
-sim-manager slot status | prepare --project <dir> --task <t> [--udid u] [--owner n] | release --udid u --token t [--shutdown] [--force]
+simpilot compat [--udid <booted pool udid>]
+simpilot profile features | analyze <dir> | generate <dir>... | resolve --project <dir> --task <t> [--features a,b]
+simpilot profile list | show <dir|id> | override <dir> [--task t] [--add ..] [--remove ..] [--profile ..] [--certain] [--clear]
+simpilot profile bench --spec builtin:minimal --spec <dir>:<task> ... [--window 60]
+simpilot profile validate --udid <u> --since "<local time>" --bundle <id> [--project <dir> --task <t>]
+simpilot slot status | prepare --project <dir> --task <t> [--udid u] [--owner n] | release --udid u --token t [--shutdown] [--force]
 ```
 Exit codes: 0 ok · 2 usage · 3 not owner · 4 config/compat · 5 verify/doctor/validate failed · 75 busy/gated (retry).
 
@@ -98,13 +98,13 @@ Exit codes: 0 ok · 2 usage · 3 not owner · 4 config/compat · 5 verify/doctor
 | Profile files: unknown fields / categories / unmanaged labels are rejected → generated profiles are pure | ok |
 | `watch` — **not used**: it rewrites every shut-down simulator in the set, incl. developer devices | — |
 
-`sim-manager compat` re-runs these checks; versions outside 0.15.x are reported as untested.
+`simpilot compat` re-runs these checks; versions outside 0.15.x are reported as untested.
 
 ## Files
 
-* Config: `~/.config/sim-manager/config.json` (pool UDIDs, max 3, idle 3 min, resource gate)
-* Profiles: `~/.config/sim-manager/profiles/{builtin,projects/<id>,overrides,adhoc}`
-* State: `~/Library/Application Support/sim-manager/state.db` (slots, locks, events, profile_bench)
+* Config: `~/.config/simpilot/config.json` (pool UDIDs, max 3, idle 3 min, resource gate)
+* Profiles: `~/.config/simpilot/profiles/{builtin,projects/<id>,overrides,adhoc}`
+* State: `~/Library/Application Support/simpilot/state.db` (slots, locks, events, profile_bench)
 
 ## Tests
 

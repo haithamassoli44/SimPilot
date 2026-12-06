@@ -4,14 +4,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'simmgr-test-'));
-process.env.SIM_MANAGER_CONFIG_DIR = path.join(tmp, 'config');
-process.env.SIM_MANAGER_STATE_DIR = path.join(tmp, 'state');
-fs.mkdirSync(process.env.SIM_MANAGER_STATE_DIR, { recursive: true });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'simpilot-test-'));
+process.env.SIMPILOT_CONFIG_DIR = path.join(tmp, 'config');
+process.env.SIMPILOT_STATE_DIR = path.join(tmp, 'state');
+fs.mkdirSync(process.env.SIMPILOT_STATE_DIR, { recursive: true });
 const fake = path.join(tmp, 'simslim');
 fs.writeFileSync(fake, '#!/bin/sh\n[ "$1" = version ] && echo "simslim 0.15.0" && exit 0\necho "fake simslim: $*" >&2; exit 9\n', { mode: 0o755 });
-process.env.SIM_MANAGER_SIMSLIM = fake;
-fs.copyFileSync(path.join(__dirname, 'fixtures', 'catalog-0.15.0.json'), path.join(process.env.SIM_MANAGER_STATE_DIR, 'simslim-catalog-0.15.0.json'));
+process.env.SIMPILOT_SIMSLIM = fake;
+fs.copyFileSync(path.join(__dirname, 'fixtures', 'catalog-0.15.0.json'), path.join(process.env.SIMPILOT_STATE_DIR, 'simslim-catalog-0.15.0.json'));
 
 /** Create a fake project tree: { 'rel/path': 'content' | {plist: obj} } */
 function project(name, files) {
