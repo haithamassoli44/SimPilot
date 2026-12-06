@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 'use strict';
+// Node 22 flags node:sqlite as experimental on every run; keep that one notice out of agents' output
+const emitWarning = process.emitWarning;
+process.emitWarning = (w, ...rest) => (/SQLite is an experimental feature/.test(String(w?.message ?? w)) ? undefined : emitWarning.call(process, w, ...rest));
 const fs = require('node:fs');
 const path = require('node:path');
 const dbm = require('../lib/db');
@@ -64,7 +67,7 @@ function parse(argv) {
 }
 const list = v => (v === undefined || v === true || v === false ? [] : [].concat(v).flatMap(s => String(s).split(',')).map(s => s.trim()).filter(Boolean));
 const out = (a, obj, human) => { if (a.json || !human) console.log(JSON.stringify(obj, null, 2)); else human(obj); };
-const gb = b => (b / 1024 ** 3).toFixed(2) + ' GB';
+const gb = b => (b / 1024 ** 3).toFixed(2) + ' GiB';
 const log = m => process.stderr.write(`[simpilot] ${m}\n`);
 const usage = m => Object.assign(new Error(m), { exit: 2 });
 
@@ -77,12 +80,12 @@ function profileFromFile(file) {
   return { projectId: null, task: 'custom', file: path.resolve(file), name: body.name || path.basename(file, '.json'), fingerprint: profiles.fingerprint(disabled),
     disabled, doctor: profiles.doctorIdsFor(disabled, idx), features: [], fallback: false, reason: `manual profile ${file}` };
 }
-function resolveReq(a, { expand = false } = {}) {
+function resolveReq(a, { expand = false, extraFeatures = [] } = {}) {
   const project = a.project ? path.resolve(a.project) : undefined;
   const task = a.task || (project ? 'full' : 'conservative');
   if (a.profile) return a.profile.startsWith('builtin:') ? profiles.resolveSpec(a.profile) : profileFromFile(a.profile);
   if (expand || a.expand) return profiles.resolveExpanded({ project, task });
-  return profiles.resolve({ project, task, features: list(a.features) });
+  return profiles.resolve({ project, task, features: [...new Set([...list(a.features), ...extraFeatures])] });
 }
 
 /** --slot <name|udid>: pin to one pool slot (debugging, data-preservation checks). Agents should not need it. */
@@ -163,7 +166,10 @@ function slotShutdown(db, cfg, udid) {
   const row = db.prepare('SELECT * FROM slots WHERE udid=?').get(udid);
   if (!row || !cfg.pool.some(p => p.udid === udid)) throw usage(`${udid} is not a pool slot`);
   if (row.state !== 'free') throw Object.assign(new Error(`slot is ${row.state}; only free slots can be shut down`), { code: 'busy' });
-  return reconcileLib.applyActions(db, cfg, [{ kind: 'shutdown', udid, name: row.name, why: 'manual shutdown' }], { log })[0];
+  const [action] = reconcileLib.applyActions(db, cfg, [{ kind: 'shutdown', udid, name: row.name, why: 'manual shutdown' }], { log });
+  if (action.error) throw new slots.SimPilotError(action.errorCode || 'shutdown', action.error);
+  if (action.skipped) throw new slots.SimPilotError('busy', action.skipped);
+  return action;
 }
 
 async function bench(a) {
@@ -204,6 +210,7 @@ async function bench(a) {
 
 function printStatus(s) {
   const g = s.gate.open === false ? `CLOSED (${s.gate.reason || s.gate.holdReason})` : 'open';
+  if (s.observeError) console.log(`HOST OBSERVATION FAILED: ${s.observeError} (nothing is granted or shut down until it works)`);
   console.log(`booted ${s.capacity.booted}/${s.capacity.max} · pressure ${s.pressure.level} · available ${s.pressure.availPct}% · swap ${s.pressure.swapUsedMB} MB · boot gate ${g} · boot lock ${s.bootLock ? s.bootLock.owner : 'free'} · reconciler ${s.daemon.loaded ? 'loaded' : 'NOT loaded'}`);
   for (const x of s.slots) {
     const l = x.lease;
@@ -320,7 +327,8 @@ async function main() {
   throw usage(`unknown command: ${a._.join(' ')}\n\n${USAGE}`);
 }
 
-const EXIT = { usage: 2, 'not-owner': 3, 'no-slot': 75, gate: 75, busy: 75, 'boot-lock': 75, timeout: 75, cancelled: 75, resources: 75, verify: 5, doctor: 5, boot: 5, shutdown: 5, log: 5 };
+const EXIT = { usage: 2, 'not-owner': 3, 'no-slot': 75, gate: 75, busy: 75, 'boot-lock': 75, 'boot-lock-lost': 75,
+  observe: 75, timeout: 75, cancelled: 75, resources: 75, verify: 5, doctor: 5, boot: 5, shutdown: 5, log: 5 };
 if (require.main === module) main().catch(e => {
   process.stderr.write(`simpilot: ${e.message}\n`);
   if (e.detail && process.env.SIMPILOT_DEBUG) process.stderr.write(JSON.stringify(e.detail, null, 2) + '\n');
