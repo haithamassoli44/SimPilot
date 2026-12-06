@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 'use strict';
+// Node 22 flags node:sqlite as experimental on every run; keep that one notice out of agents' output
+const emitWarning = process.emitWarning;
+process.emitWarning = (w, ...rest) => (/SQLite is an experimental feature/.test(String(w?.message ?? w)) ? undefined : emitWarning.call(process, w, ...rest));
 const fs = require('node:fs');
 const path = require('node:path');
 const dbm = require('../lib/db');
@@ -204,6 +207,7 @@ async function bench(a) {
 
 function printStatus(s) {
   const g = s.gate.open === false ? `CLOSED (${s.gate.reason || s.gate.holdReason})` : 'open';
+  if (s.observeError) console.log(`HOST OBSERVATION FAILED: ${s.observeError} (nothing is granted or shut down until it works)`);
   console.log(`booted ${s.capacity.booted}/${s.capacity.max} · pressure ${s.pressure.level} · available ${s.pressure.availPct}% · swap ${s.pressure.swapUsedMB} MB · boot gate ${g} · boot lock ${s.bootLock ? s.bootLock.owner : 'free'} · reconciler ${s.daemon.loaded ? 'loaded' : 'NOT loaded'}`);
   for (const x of s.slots) {
     const l = x.lease;
