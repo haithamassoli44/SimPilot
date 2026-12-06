@@ -1,0 +1,1 @@
+{ "name": "it.push-only", "description": "integration test: everything off except push", "except": [], "keep": ["com.apple.apsd"] }
