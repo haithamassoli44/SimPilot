@@ -81,6 +81,17 @@ test('#1 an idle shutdown is skipped if the slot was used between planning and a
   assert.equal(db.prepare(`SELECT COUNT(*) n FROM events WHERE kind='shutdown'`).get().n, 0);
 });
 
+test('#1 a manual shutdown (no planning snapshot) is not mistaken for a stale plan', () => {
+  const db = freshDb('h1m');
+  const U = '00000000-0000-4000-8000-00000000a001';                  // UUID-shaped: no host process mentions it
+  db.prepare(`INSERT INTO slots(udid,name,last_used_at,booted_at) VALUES(?,?,?,?)`).run(U, 'M1', Date.now() - 1000, Date.now() - 600_000);
+  // simctl is made to fail so nothing real is shut down; what matters is that the slot was taken for the shutdown
+  const [a] = withEnv('SIMPILOT_FAIL_CMDS', 'xcrun', () => applyActions(db, cfg, [{ kind: 'shutdown', udid: U, name: 'M1', why: 'manual shutdown' }]));
+  assert.equal(a.skipped, undefined);
+  assert.match(a.error, /simctl shutdown failed/);
+  assert.equal(slotRow(db, U).state, 'free');                         // reservation released again after the failure
+});
+
 test('#1 a stale-ticket expiry is skipped if the waiter polled again', () => {
   const db = freshDb('h1d');
   db.prepare(`INSERT INTO queue(token,owner,pid,created_at,polled_at,req) VALUES('w','x',?,1,?,'{}')`).run(process.pid, Date.now() - 120_000);
