@@ -80,12 +80,12 @@ function profileFromFile(file) {
   return { projectId: null, task: 'custom', file: path.resolve(file), name: body.name || path.basename(file, '.json'), fingerprint: profiles.fingerprint(disabled),
     disabled, doctor: profiles.doctorIdsFor(disabled, idx), features: [], fallback: false, reason: `manual profile ${file}` };
 }
-function resolveReq(a, { expand = false } = {}) {
+function resolveReq(a, { expand = false, extraFeatures = [] } = {}) {
   const project = a.project ? path.resolve(a.project) : undefined;
   const task = a.task || (project ? 'full' : 'conservative');
   if (a.profile) return a.profile.startsWith('builtin:') ? profiles.resolveSpec(a.profile) : profileFromFile(a.profile);
   if (expand || a.expand) return profiles.resolveExpanded({ project, task });
-  return profiles.resolve({ project, task, features: list(a.features) });
+  return profiles.resolve({ project, task, features: [...new Set([...list(a.features), ...extraFeatures])] });
 }
 
 /** --slot <name|udid>: pin to one pool slot (debugging, data-preservation checks). Agents should not need it. */
