@@ -1,5 +1,7 @@
 'use strict';
-const { project } = require('./helpers');
+const { project, tmp } = require('./helpers');
+const path = require('node:path');
+const fs = require('node:fs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const simslim = require('../lib/simslim');
@@ -118,4 +120,49 @@ test('doctor ids: minimal checks only always-on features; conservative covers th
   for (const f of ['push', 'storekit', 'app-store', 'universal-links', 'spotlight', 'files-recents', 'siri', 'contacts', 'calendar', 'reminders', 'photos', 'widgets', 'game-center'])
     assert.ok(cons.includes(f), f);
   assert.ok(!cons.includes('icloud'));
+});
+
+test('learned features merge under repo/user overrides; user remove beats learned add', () => {
+  const { writeJSONAtomic } = require('../lib/util');
+  const { PROFILES_DIR } = require('../lib/util');
+  const profiles = require('../lib/profiles');
+  const root = project('learnproj', { 'package.json': { name: 'learnproj', dependencies: {} }, 'App.tsx': 'export default 1', '.simpilot.json': { certain: true } });
+  const id = profiles.projectId(root);
+  const before = profiles.resolve({ project: root, task: 'ai-ml' });
+  writeJSONAtomic(path.join(PROFILES_DIR, 'learned', `${id}.json`), { add: ['apple-intelligence', 'files-picker'], tasks: { minimal: { add: ['files-picker'] } } });
+  let ov = profiles.loadOverrides(id, root);
+  assert.deepEqual(ov.add, ['apple-intelligence', 'files-picker']);
+  assert.deepEqual(ov.tasks.minimal.add, ['files-picker']);
+  assert.deepEqual(ov.learned, ['apple-intelligence', 'files-picker']);
+  writeJSONAtomic(path.join(PROFILES_DIR, 'overrides', `${id}.json`), { remove: ['files-picker'], tasks: { minimal: { remove: ['files-picker'] } } });
+  ov = profiles.loadOverrides(id, root);
+  assert.deepEqual(ov.add, ['apple-intelligence']);
+  assert.equal(ov.tasks.minimal.add, undefined);
+  // learned features change the generated profile (and therefore its fingerprint)
+  fs.unlinkSync(path.join(PROFILES_DIR, 'overrides', `${id}.json`));
+  const after = profiles.resolve({ project: root, task: 'ai-ml' });
+  assert.notEqual(before.fingerprint, after.fingerprint);
+  assert.ok(after.disabled.length < before.disabled.length);
+  const exp = profiles.resolveExpanded({ project: root, task: 'minimal' });
+  assert.equal(exp.task, 'full'); assert.equal(exp.expandedFrom, 'minimal');
+  const exp2 = profiles.resolveExpanded({ project: root, task: 'full' });
+  assert.match(exp2.name, /full\+conservative/);
+  assert.ok(exp2.disabled.every(l => profiles.resolve({ project: root, task: 'full' }).disabled.includes(l)));
+});
+
+test('agent instructions: install is idempotent, keeps a backup, uninstall restores the rest', () => {
+  const agents = require('../lib/agents');
+  const f = path.join(tmp, 'agents', 'CLAUDE.md'); fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, '# Mine\n\nkeep this\n');
+  const g = path.join(tmp, 'agents', 'new', 'AGENTS.md');
+  const r = agents.install([f, g]);
+  assert.equal(r[0].changed, true); assert.equal(r[1].created, true);
+  assert.equal(fs.readFileSync(`${f}.simpilot.bak`, 'utf8'), '# Mine\n\nkeep this\n');
+  const once = fs.readFileSync(f, 'utf8');
+  assert.equal(agents.install([f])[0].changed, false);
+  assert.equal(fs.readFileSync(f, 'utf8'), once);
+  assert.ok(once.startsWith('# Mine\n\nkeep this\n\n<!-- simpilot:begin'));
+  assert.deepEqual(agents.status([f]).map(s => [s.installed, s.upToDate]), [[true, true]]);
+  agents.uninstall([f]);
+  assert.equal(fs.readFileSync(f, 'utf8'), '# Mine\n\nkeep this\n');
 });
